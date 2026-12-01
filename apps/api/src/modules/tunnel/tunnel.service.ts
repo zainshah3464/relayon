@@ -1,4 +1,8 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { RedisService } from '../redis/redis.service';
@@ -62,21 +66,31 @@ export class TunnelService {
           }),
         )
         .catch(() => undefined);
+
       return this.toPublic(existing);
     }
 
     const sessionId = randomBytes(8).toString('hex');
-    const expiresAt = new Date(Date.now() + SESSION_TTL_HOURS * 3600_000);
+    const expiresAt = new Date(
+      Date.now() + SESSION_TTL_HOURS * 3600_000,
+    );
 
     const created = await this.prisma.withTenant(tenantId, (tx) =>
       tx.tunnelSession.create({
-        data: { tenantId, sessionId, targetPort, label, expiresAt },
+        data: {
+          tenantId,
+          sessionId,
+          targetPort,
+          label,
+          expiresAt,
+        },
       }),
     );
 
     this.logger.log(
       `tunnel.created tenant=${tenantId} session=${sessionId} port=${targetPort}`,
     );
+
     return this.toPublic(created);
   }
 
@@ -97,22 +111,42 @@ export class TunnelService {
     limit = 100,
   ): Promise<CapturedWebhook[]> {
     const owned = await this.prisma.withTenant(tenantId, (tx) =>
-      tx.tunnelSession.findFirst({ where: { tenantId, sessionId } }),
+      tx.tunnelSession.findFirst({
+        where: { tenantId, sessionId },
+      }),
     );
-    if (!owned) throw new NotFoundException('Session not found');
 
-    const rows = await this.redis.raw.lrange(
+    if (!owned) {
+      throw new NotFoundException('Session not found');
+    }
+
+    const safeLimit = Math.max(
+      1,
+      Math.min(Math.floor(limit), MAX_REQUESTS_BUFFER),
+    );
+
+    const rows: string[] = await this.redis.raw.lrange(
       `tunnel:reqs:${sessionId}`,
       0,
-      limit - 1,
+      safeLimit - 1,
     );
-    return rows.map((r) => JSON.parse(r) as CapturedWebhook);
+
+    return rows
+      .map((raw: string): CapturedWebhook | null =>
+        parseCapturedWebhook(raw),
+      )
+      .filter(
+        (webhook): webhook is CapturedWebhook => webhook !== null,
+      );
   }
 
   async delete(tenantId: string, sessionId: string): Promise<void> {
     await this.prisma.withTenant(tenantId, (tx) =>
-      tx.tunnelSession.deleteMany({ where: { tenantId, sessionId } }),
+      tx.tunnelSession.deleteMany({
+        where: { tenantId, sessionId },
+      }),
     );
+
     await this.redis.raw.del(`tunnel:reqs:${sessionId}`);
   }
 
@@ -126,6 +160,7 @@ export class TunnelService {
       process.env['PUBLIC_TUNNEL_URL'] ??
       process.env['PUBLIC_INGRESS_URL']?.replace(/\/webhook.*$/, '') ??
       'http://localhost:3002';
+
     return {
       sessionId: row.sessionId,
       url: `${base}/t/${row.sessionId}`,
@@ -134,4 +169,58 @@ export class TunnelService {
       expiresAt: row.expiresAt.toISOString(),
     };
   }
+}
+
+function parseCapturedWebhook(raw: string): CapturedWebhook | null {
+  try {
+    const value: unknown = JSON.parse(raw);
+
+    if (!isRecord(value)) {
+      return null;
+    }
+
+    if (
+      typeof value['id'] !== 'string' ||
+      typeof value['sessionId'] !== 'string' ||
+      typeof value['receivedAt'] !== 'string' ||
+      typeof value['method'] !== 'string' ||
+      typeof value['path'] !== 'string' ||
+      !isStringRecord(value['headers']) ||
+      typeof value['body'] !== 'string' ||
+      typeof value['contentType'] !== 'string' ||
+      typeof value['sizeBytes'] !== 'number'
+    ) {
+      return null;
+    }
+
+    return {
+      id: value['id'],
+      sessionId: value['sessionId'],
+      receivedAt: value['receivedAt'],
+      method: value['method'],
+      path: value['path'],
+      headers: value['headers'],
+      body: value['body'],
+      contentType: value['contentType'],
+      sizeBytes: value['sizeBytes'],
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isStringRecord(
+  value: unknown,
+): value is Record<string, string> {
+  if (!isRecord(value)) {
+    return false;
+  }
+
+  return Object.values(value).every(
+    (entry): entry is string => typeof entry === 'string',
+  );
 }

@@ -84,24 +84,30 @@ export class TunnelController {
       const sub = this.redis.raw.duplicate();
       const channel = `tunnel:stream:${sessionId}`;
 
-      sub.subscribe(channel).catch((err) => subscriber.error(err));
+      void sub.subscribe(channel).catch((err: unknown) => {
+        subscriber.error(err);
+      });
 
       sub.on('message', (_ch: string, msg: string) => {
         try {
           subscriber.next({ data: JSON.parse(msg) as object });
         } catch {
-          /* ignore */
+          // Ignore malformed stream messages.
         }
       });
 
       const ping = setInterval(() => {
         void this.tunnel.touch(user.tenantId, sessionId);
-        subscriber.next({ type: 'ping', data: { ts: Date.now() } });
+
+        subscriber.next({
+          type: 'ping',
+          data: { ts: Date.now() },
+        });
       }, 15_000);
 
       return () => {
         clearInterval(ping);
-        sub.quit().catch(() => undefined);
+        void sub.quit().catch(() => undefined);
       };
     });
   }

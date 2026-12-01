@@ -43,23 +43,28 @@ export class PlaygroundController {
       const sub = this.redis.raw.duplicate();
       const channel = `playground:stream:${id}`;
 
-      sub.subscribe(channel).catch((err) => subscriber.error(err));
+      void sub.subscribe(channel).catch((err: unknown) => {
+        subscriber.error(err);
+      });
 
       sub.on('message', (_ch: string, msg: string) => {
         try {
           subscriber.next({ data: JSON.parse(msg) as object });
         } catch {
-          /* ignore */
+          // Ignore malformed stream messages.
         }
       });
 
       const heartbeat = setInterval(() => {
-        subscriber.next({ type: 'ping', data: { ts: Date.now() } });
+        subscriber.next({
+          type: 'ping',
+          data: { ts: Date.now() },
+        });
       }, 15_000);
 
       return () => {
         clearInterval(heartbeat);
-        sub.quit().catch(() => undefined);
+        void sub.quit().catch(() => undefined);
       };
     });
   }

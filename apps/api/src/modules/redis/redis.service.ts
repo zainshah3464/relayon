@@ -1,4 +1,9 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+  OnModuleInit,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
 
@@ -11,19 +16,27 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
 
   onModuleInit(): void {
     const url = this.config.getOrThrow<string>('UPSTASH_REDIS_TCP_URL');
+
     this.client = new Redis(url, {
       maxRetriesPerRequest: 3,
       enableReadyCheck: true,
-      retryStrategy: (times) => Math.min(times * 200, 2000),
+      retryStrategy: (times: number): number =>
+        Math.min(times * 200, 2000),
     });
-    this.client.on('connect', () => this.logger.log('Redis connected (API)'));
-    this.client.on('error', (err) =>
-      this.logger.error(`Redis error: ${err.message}`),
-    );
+
+    this.client.on('connect', () => {
+      this.logger.log('Redis connected (API)');
+    });
+
+    this.client.on('error', (err: Error) => {
+      this.logger.error(`Redis error: ${err.message}`);
+    });
   }
 
   async onModuleDestroy(): Promise<void> {
-    if (this.client) await this.client.quit();
+    if (this.client) {
+      await this.client.quit();
+    }
   }
 
   get raw(): Redis {
